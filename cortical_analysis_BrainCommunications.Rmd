@@ -1,0 +1,1208 @@
+---
+title: "Cortical_Analysis_BrainCommunications"
+author: "Asuka Toyofuku"
+date: "2025-11-12"
+output: html_document
+editor_options: 
+  chunk_output_type: inline
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+# 0. starting steps ---------------------------------------------------------------
+
+# set system language to english 
+# (to increase probability of finding help when googling error messages)
+Sys.setenv(LANG = "en") 
+
+# reset R session
+rm(list = ls()) # remove all objects that have been generated before
+layout(matrix(1)) # reset plotting environment to display one plot
+
+# load relevant packages 
+
+# install.packages("openxlsx")
+library(openxlsx) # allows to read and write xlsx files
+
+# install.packages("tableone")
+library(tableone) # tables for description of baseline characteristics
+
+# install.packages("beeswarm")
+library(beeswarm) ## nice addition for boxplots
+
+# install.packages("Epi")
+library(Epi) ## tables for binary data
+
+# install.packages("lm.beta")
+library(lm.beta)
+
+# Load ggplot2 package
+library(ggplot2)
+
+library(tidyverse)
+
+# install.packages("palmerpenguins")
+library(palmerpenguins)
+
+# install.packages("betaDelta")
+library(betaDelta)
+
+# install.packages("mediation")
+library(mediation)
+
+# install.packages("corrplot")
+library(corrplot)
+
+# install.packages("car")
+library(car)
+
+#install.packages("ggpubr")
+library(ggpubr)
+
+#################### initial setup #############################  
+# read the dataset
+library(readxl)
+dat <- read_excel("Teenheart_aseg_volume_HRVupdated.xlsx")
+
+# remove participants with bad image quality (severe artifacts exist = 1)
+dat <- dat[dat$mri_artefacts_mild_included == 0, ]
+
+# changing the class of sex
+dat$sex <- factor(dat$sex, levels = c(0, 1), 
+                            labels = c("boy", "girl"))
+
+# labling patient or control
+dat$group <- factor(dat$group, levels = c(0, 1), 
+                              labels = c("CHD", "control"))
+# uni or bi ventricle
+dat$chd_type_ventricle <- factor(dat$chd_type_ventricle, levels = c(0,1),
+                                 labels = c("univentricle", "biventricle"))
+
+# cyanotic
+dat$chd_type_cyanotic <- factor(dat$chd_type_cyanotic, levels = c(0,1),
+                                 labels = c("cyanotic", "acyanotic"))
+
+
+summary(dat)
+
+
+```
+
+## 1 Demographic characteristics: 
+### 1.0 final vs excluded
+```{r}
+# read all the data to compare samples
+all_dat <- read_excel("Teenheart_DATA_2025_03_ALL_variables_updated.xlsx")
+
+# dat (MRI data included) is the one with only good image quality
+excluded_dat <- all_dat[is.na(all_dat$mri_artefacts_mild_included) | all_dat$mri_artefacts_mild_included != 0, ]
+
+# changing the class of sex
+excluded_dat$sex <- factor(excluded_dat$sex, levels = c(0, 1), 
+                            labels = c("boy", "girl"))
+
+# labling patient or control
+excluded_dat$group <- factor(excluded_dat$group, levels = c(0, 1), 
+                              labels = c("CHD", "control"))
+
+# uni or bi ventricle
+excluded_dat$chd_type_ventricle <- factor(excluded_dat$chd_type_ventricle, 
+                                          levels = c(0,1),
+                                 labels = c("univentricle", "biventricle"))
+# cyanotic
+excluded_dat$chd_type_cyanotic <- factor(excluded_dat$chd_type_cyanotic, levels = c(0,1),
+                                 labels = c("cyanotic", "acyanotic"))
+
+# Excluded data-------------------------------------------------------
+excluded_dat <- excluded_dat[ ,c("id", "group", "sex", "age", 
+                              "altered_education_mom","SES",
+                               "total_iq_ehrler", "chd_time_icu",
+                              "chd_type_ventricle", "chd_type_cyanotic",
+                               "chd_n_cpb")]
+library("writexl")
+write_xlsx(excluded_dat,"Excluded_Teenheart_for_MRIanalysis.xlsx")
+
+
+####### comparison: age, sex, SES, IQ, ICUstay, uni bi cyanosis ##########
+
+# compare age(ttest), 
+t.test(dat$age, excluded_dat$age)
+sd(dat$age, na.rm = TRUE)
+sd(excluded_dat$age, na.rm = TRUE)
+
+# compare ICU time
+t.test(dat$chd_time_icu, excluded_dat$chd_time_icu)
+sd(dat$chd_time_icu, na.rm = TRUE)
+sd(excluded_dat$chd_time_icu, na.rm = TRUE)
+
+# sex(chai square)
+A <- table(dat$sex)
+B <- table(excluded_dat$sex)
+combined_sex_table <- rbind(A,B)
+chisq.test(combined_sex_table)
+
+# SES; the Mann Whitney U test
+wilcox.test(dat$SES, excluded_dat$SES)
+
+# IQ(ttest)
+t.test(dat$total_iq, excluded_dat$total_iq_ehrler)
+sd(dat$total_iq, na.rm = TRUE)
+sd(excluded_dat$total_iq_ehrler, na.rm = TRUE)
+
+# chd_type_cyanotic
+A <- table(dat$chd_type_cyanotic)
+B <- table(excluded_dat$chd_type_cyanotic)
+cyanotic_table <- rbind(A,B)
+chisq.test(cyanotic_table)
+
+# ventricle
+A <- table(dat$chd_type_ventricle)
+B <- table(excluded_dat$chd_type_ventricle)
+ventricle_table <- rbind(A,B)
+chisq.test(ventricle_table)
+
+
+```
+
+### 1.1 MRI global measures
+```{r warning=FALSE}
+# add more data to dat
+all_dat <- all_dat[, c("id", "chd_time_hospital","gestational_age",
+                       "birthweight", "index_workingmemory_z",
+                       "index_inhibition_z","index_fluency_z","index_flexibility_z",
+                       "index_planning_z")]
+all_dat <- all_dat %>%
+  rename(ID = id)
+
+dat <- merge(dat, all_dat, by="ID")
+
+## change the measurements
+dat$CortexVol.cm3 <- (dat$CortexVol)/1000
+dat$lh_SA.cm2 <- (dat$lh_PialSurfArea)/100
+dat$rh_SA.cm2 <- (dat$rh_PialSurfArea)/100
+dat$lh_meanGI <- as.numeric(dat$lh_meanGI)
+dat$rh_meanGI <- as.numeric(dat$rh_meanGI)
+
+# global measures
+dat$global_SA.cm2 <- dat$lh_SA.cm2 + dat$rh_SA.cm2
+dat$global_MeanThickness <- (dat$lh_MeanThickness + dat$rh_MeanThickness)/2
+dat$global_meanGI <- (dat$lh_meanGI + dat$rh_meanGI)/2
+
+dat_CHD <- subset(dat, group == "CHD")
+dat_control <- subset(dat, group == "control")
+
+t.test(dat[dat$sex == "boy",]$CortexVol.cm3, dat[dat$sex == "girl",]$CortexVol.cm3)
+t.test(dat_CHD$CortexVol.cm3, dat_control$CortexVol.cm3)
+
+```
+
+### 1.2 CHD vs control demographics
+```{r warning=FALSE}
+
+################## CHD vs control demographics #########################
+
+# compare age(ttest), 
+t.test(dat_CHD$age, dat_control$age)
+sd(dat_CHD$age, na.rm = TRUE)
+sd(dat_control$age, na.rm = TRUE)
+
+
+# sex(chai square)
+A <- table(dat_CHD$sex)
+B <- table(dat_control$sex)
+combined_sex_table <- rbind(A,B)
+chisq.test(combined_sex_table)
+
+# SES; the Mann Whitney U test
+wilcox.test(dat_CHD$SES, dat_control$SES)
+
+# IQ(ttest)
+t.test(dat_CHD$total_iq, dat_control$total_iq)
+sd(dat_CHD$total_iq, na.rm = TRUE)
+sd(dat_control$total_iq, na.rm = TRUE)
+
+# gestational_age(ttest)
+t.test(dat_CHD$gestational_age, dat_control$gestational_age)
+sd(dat_CHD$gestational_age, na.rm = TRUE)
+sd(dat_control$gestational_age, na.rm = TRUE)
+
+# birthweight(ttest)
+t.test(dat_CHD$birthweight, dat_control$birthweight)
+sd(dat_CHD$birthweight, na.rm = TRUE)
+sd(dat_control$birthweight, na.rm = TRUE)
+
+# EF(ttest)
+t.test(dat_CHD$global_ef_z, dat_control$global_ef_z)
+sd(dat_CHD$global_ef_z, na.rm = TRUE)
+sd(dat_control$global_ef_z, na.rm = TRUE)
+
+### CHD characteristics
+table(dat_CHD$chd_type_cyanotic)
+table(dat_CHD$chd_type_ventricle)
+table(dat_CHD$chd_prenatal_diagnosis)
+
+mean(dat_CHD$chd_mean_preop_saturation,na.rm = TRUE)
+sd(dat_CHD$chd_mean_preop_saturation,na.rm = TRUE)
+
+mean(dat_CHD$chd_age_fistcpb, na.rm = TRUE)
+sd(dat_CHD$chd_age_fistcpb, na.rm = TRUE)
+
+mean(dat_CHD$chd_lowest_temp_during_cpb, na.rm = TRUE)
+sd(dat_CHD$chd_lowest_temp_during_cpb, na.rm = TRUE)
+
+mean(dat_CHD$chd_ecc_time, na.rm = TRUE)
+sd(dat_CHD$chd_ecc_time, na.rm = TRUE)
+
+summary(dat_CHD$chd_n_cpb)
+summary(dat_CHD$chd_time_hospital)
+summary(dat_CHD$chd_time_icu)
+
+table(dat_CHD$chd_ecmo_ever)
+dat_CHD$chd_stroke_ever
+dat_CHD$chd_seizure_ever
+table(dat_CHD$chd_heartmeds_number)
+table(dat_CHD$chd_diagnosis)
+
+```
+
+## 2. Sex differences
+```{r brain volumes by sex, warning=FALSE}
+
+# CortexVol
+ggplot(dat, aes(x=group, y=CortexVol.cm3, color = sex)) + 
+  geom_boxplot() +
+  labs(title = "Cortical Grey Matter Volume",
+       x = "Group",
+       y = "cortical grey matter volume") +
+  geom_point(position=position_jitterdodge()) + 
+  scale_y_continuous(labels = scales::label_number())
+
+
+# MeanThickness
+ggplot(dat, aes(x=group, y=global_MeanThickness, color = sex)) + 
+  geom_boxplot() +
+  labs(title = "mean Cortical thickness",
+       x = "Group",
+       y = "mean cortical thickness") +
+  geom_point(position=position_jitterdodge()) + 
+  scale_y_continuous(labels = scales::label_number())
+
+# PialSurfArea
+ggplot(dat, aes(x=group, y=global_SA.cm2, color = sex)) + 
+  geom_boxplot() +
+  labs(title = "pial matter surface area",
+       x = "Group",
+       y = "grey matter surface area") +
+  geom_point(position=position_jitterdodge())
+
+# GI
+ggplot(dat, aes(x=group, y=global_meanGI, color = sex)) + 
+  geom_boxplot() +
+  labs(title = "global_meanGI",
+       x = "Group",
+       y = "global_meanGI") +
+  geom_point(position=position_jitterdodge())
+
+
+
+```
+  
+In general, boys show larger the total brain, total GM, total WM, and cortical grey volumes than girls.
+
+## 3. CHD vs control group differences
+```{r group_ML, warning=FALSE}
+# Perform ML for each variable while controlling for age and sex + SES 
+
+variables <- c("CortexVol.cm3", "global_SA.cm2", "global_MeanThickness", 
+               "global_meanGI")
+results <- list()
+std_dfs <- list()
+p_values_group <- numeric(length(variables))
+p_values_age <- numeric(length(variables))
+p_values_sex <- numeric(length(variables))
+p_values_SES <- numeric(length(variables))
+
+for (var in variables) {
+  model_group <- lm(dat[[var]] ~ group + age + sex + SES, 
+                     data = dat)
+  results[[var]] <- summary(model_group)
+  std_dfs[[var]] <- BetaDelta(model_group)
+  p_values_group[var] <- coef(summary(model_group))["groupcontrol", "Pr(>|t|)"]
+  p_values_age[var] <- coef(summary(model_group))["age", "Pr(>|t|)"]
+  p_values_sex[var] <- coef(summary(model_group))["sexgirl", "Pr(>|t|)"]
+  p_values_SES[var] <- coef(summary(model_group))["SES", "Pr(>|t|)"]
+}
+
+# FDR correction
+adjusted_p_values_group <- p.adjust(p_values_group, method = "fdr")
+adjusted_p_values_age <- p.adjust(p_values_age, method = "fdr")
+adjusted_p_values_sex <- p.adjust(p_values_sex, method = "fdr")
+adjusted_p_values_SES <- p.adjust(p_values_SES, method = "fdr")
+
+# Print the results
+for (var in variables) {
+  cat("Variable:", var, "\n")
+  print(results[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for grp:", adjusted_p_values_group[var], "\n")
+  cat("FDR-corrected p-value for age:", adjusted_p_values_age[var], "\n")
+  cat("FDR-corrected p-value for sex:", adjusted_p_values_sex[var], "\n")
+  cat("FDR-corrected p-value for SES:", adjusted_p_values_SES[var], "\n")
+  cat("-------------------------------------------------\n")
+}
+
+
+```
+
+### 3.1 Group interaction effect
+```{r warning=FALSE}
+
+variables <- c("CortexVol.cm3", "global_SA.cm2", "global_MeanThickness", 
+               "global_meanGI")
+results <- list()
+std_dfs <- list()
+p_values_group <- numeric(length(variables))
+p_values_age <- numeric(length(variables))
+p_values_sex <- numeric(length(variables))
+p_values_SES <- numeric(length(variables))
+p_values_inter <- numeric(length(variables))
+
+# group*age
+for (var in variables) {
+   model_group <- lm(dat[[var]] ~ group*age + sex + SES,
+                     data = dat)
+   results[[var]] <- summary(model_group)
+   std_dfs[[var]] <- BetaDelta(model_group)
+   p_values_group[var] <- coef(summary(model_group))["groupcontrol", "Pr(>|t|)"]
+   p_values_age[var] <- coef(summary(model_group))["age", "Pr(>|t|)"]
+   p_values_sex[var] <- coef(summary(model_group))["sexgirl", "Pr(>|t|)"]
+   p_values_SES[var] <- coef(summary(model_group))["SES", "Pr(>|t|)"]
+   p_values_inter[var] <- coef(summary(model_group))["groupcontrol:age", "Pr(>|t|)"]
+ }
+
+# group*sex
+for (var in variables) {
+   model_group <- lm(dat[[var]] ~ group*sex + age + SES,
+                      data = dat)
+   results[[var]] <- summary(model_group)
+   std_dfs[[var]] <- BetaDelta(model_group)
+   p_values_group[var] <- coef(summary(model_group))["groupcontrol", "Pr(>|t|)"]
+   p_values_age[var] <- coef(summary(model_group))["age", "Pr(>|t|)"]
+   p_values_sex[var] <- coef(summary(model_group))["sexgirl", "Pr(>|t|)"]
+   p_values_SES[var] <- coef(summary(model_group))["SES", "Pr(>|t|)"]
+   p_values_inter[var] <- coef(summary(model_group))["groupcontrol:sexgirl", "Pr(>|t|)"]
+ }
+
+# group*SES
+for (var in variables) {
+  model_group <- lm(dat[[var]] ~ group*SES + age + sex, 
+                     data = dat)
+  results[[var]] <- summary(model_group)
+  std_dfs[[var]] <- BetaDelta(model_group)
+  p_values_group[var] <- coef(summary(model_group))["groupcontrol", "Pr(>|t|)"]
+  p_values_age[var] <- coef(summary(model_group))["age", "Pr(>|t|)"]
+  p_values_sex[var] <- coef(summary(model_group))["sexgirl", "Pr(>|t|)"]
+  p_values_SES[var] <- coef(summary(model_group))["SES", "Pr(>|t|)"]
+  p_values_inter[var] <- coef(summary(model_group))["groupcontrol:SES", "Pr(>|t|)"]
+}
+
+# FDR correction
+adjusted_p_values_group <- p.adjust(p_values_group, method = "fdr")
+adjusted_p_values_age <- p.adjust(p_values_age, method = "fdr")
+adjusted_p_values_sex <- p.adjust(p_values_sex, method = "fdr")
+adjusted_p_values_SES <- p.adjust(p_values_SES, method = "fdr")
+adjusted_p_values_inter <- p.adjust(p_values_inter, method = "fdr")
+
+# Print the results
+for (var in variables) {
+  cat("Variable:", var, "\n")
+  print(results[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for grp:", adjusted_p_values_group[var], "\n")
+  cat("FDR-corrected p-value for age:", adjusted_p_values_age[var], "\n")
+  cat("FDR-corrected p-value for sex:", adjusted_p_values_sex[var], "\n")
+  cat("FDR-corrected p-value for SES:", adjusted_p_values_SES[var], "\n")
+  cat("FDR-corrected p-value for inter:", adjusted_p_values_inter[var], "\n")
+  cat("-------------------------------------------------\n")
+}
+
+
+# 
+
+
+```
+
+
+### 3.2 boxplots
+```{r warning=FALSE, fig.height = 7.0, fig.width = 5.3}
+
+stat.test.r <- tibble::tribble(
+  ~group1, ~group2,   ~p.adj,
+  "CHD", "control", "p=0.0006")
+
+stat.test.p <- tibble::tribble(
+  ~group1, ~group2,   ~p.adj,
+  "CHD", "control", "p=0.001")
+
+stat.test.h <- tibble::tribble(
+  ~group1, ~group2,   ~p.adj,
+  "CHD", "control", "p=0.011")
+
+stat.test.l <- tibble::tribble(
+  ~group1, ~group2,   ~p.adj,
+  "CHD", "control", "p=0.274")
+
+myTheme <- theme(legend.text = element_text(size = 11), 
+                                  legend.title = element_text(size = 12), 
+                                  legend.key.size = unit(2, 'cm'))
+
+# CortexVol
+p1 <- ggplot(dat, aes(x=group, y=CortexVol.cm3, color = group)) + 
+  geom_boxplot() +
+  labs(title = "A. cortical volume",
+       x = "Group",
+       y = bquote('cortical volume '(cm^3))) +
+  theme(plot.title = element_text(hjust = 0.5),
+        axis.title.x=element_blank(),
+        axis.text.x=element_text(size=13),
+        axis.text.y=element_text(size=11)) +
+  scale_color_manual(values = c("steelblue", "salmon2")) +
+  geom_point(position=position_jitterdodge()) + 
+  stat_pvalue_manual(
+    stat.test.r, 
+    y.position = 730, step.increase = 0.1,
+    label = "p.adj"
+    ) +
+  ylim(360,740)
+
+
+# MeanThickness
+p2 <- ggplot(dat, aes(x=group, y=global_MeanThickness, color = group)) + 
+  geom_boxplot() +
+  labs(title = "B. mean cortical thickness",
+       x = "Group",
+       y = "mean cortical thickness (mm)") +
+  theme(plot.title = element_text(hjust = 0.5),
+        axis.title.x=element_blank(),
+        axis.text.x=element_text(size=13),
+        axis.text.y=element_text(size=11)) +
+  scale_color_manual(values = c("steelblue", "salmon2")) +
+  geom_point(position=position_jitterdodge()) + 
+  stat_pvalue_manual(
+    stat.test.p, 
+    y.position = 2.76, step.increase = 0.1,
+    label = "p.adj"
+    ) +
+  ylim(2.3, 2.77)
+
+
+# PialSurfArea  
+p3 <- ggplot(dat, aes(x=group, y=global_SA.cm2, color = group)) + 
+  geom_boxplot() +
+  labs(title = "C. total surface area",
+       x = "Group",
+       y = bquote('total surface area '(cm^2))) +
+  theme(plot.title = element_text(hjust = 0.5),
+        axis.title.x=element_blank(),
+        axis.text.x=element_text(size=13),
+        axis.text.y=element_text(size=11)) +
+  scale_color_manual(values = c("steelblue", "salmon2")) +
+  geom_point(position=position_jitterdodge())+
+  stat_pvalue_manual(
+    stat.test.h, 
+    y.position = 3195, step.increase = 0.1,
+    label = "p.adj"
+    ) +
+  ylim(1800, 3250)
+
+# GI
+p4 <-ggplot(dat, aes(x=group, y=global_meanGI, color = group)) + 
+  geom_boxplot() +
+  labs(title = "D. mean gyrification index",
+       x = "Group",
+       y = "mean gyrification index") +
+  theme(plot.title = element_text(hjust = 0.5),
+        axis.title.x=element_blank(),
+        axis.text.x=element_text(size=13),
+        axis.text.y=element_text(size=11)) +
+  scale_color_manual(values = c("steelblue", "salmon2")) +
+  geom_point(position=position_jitterdodge())+
+  stat_pvalue_manual(
+    stat.test.l, 
+    y.position = 3.92, step.increase = 0.1,
+    label = "p.adj"
+    ) +
+  ylim(3.3, 3.94)
+
+ggarrange(p1, p2, p3, p4, common.legend = TRUE, legend = "bottom", nrow = 2, ncol = 2)
+
+
+
+
+```
+
+### 3.3 Among CHD group difference (cyanotic, biventicluar) 
+```{r warning=FALSE}
+########### Cyanotic ###########
+# multiple regression
+variables <- c("CortexVol.cm3", "global_SA.cm2", "global_MeanThickness", 
+               "global_meanGI")
+results <- list()
+std_dfs <- list()
+p_values_group <- numeric(length(variables))
+p_values_age <- numeric(length(variables))
+p_values_sex <- numeric(length(variables))
+p_values_SES <- numeric(length(variables))
+
+for (var in variables) {
+  model_group <- lm(dat_CHD[[var]] ~ chd_type_cyanotic + age + sex + SES,
+                     data = dat_CHD)
+  results[[var]] <- summary(model_group)
+  std_dfs[[var]] <- BetaDelta(model_group)
+  p_values_group[var] <- coef(summary(model_group))["chd_type_cyanoticacyanotic", "Pr(>|t|)"]
+  p_values_age[var] <- coef(summary(model_group))["age", "Pr(>|t|)"]
+  p_values_sex[var] <- coef(summary(model_group))["sexgirl", "Pr(>|t|)"]
+  p_values_SES[var] <- coef(summary(model_group))["SES", "Pr(>|t|)"]
+}
+# FDR correction
+adjusted_p_values_group <- p.adjust(p_values_group, method = "fdr")
+adjusted_p_values_age <- p.adjust(p_values_age, method = "fdr")
+adjusted_p_values_sex <- p.adjust(p_values_sex, method = "fdr")
+adjusted_p_values_SES <- p.adjust(p_values_SES, method = "fdr")
+
+# Print the results
+for (var in variables) {
+  cat("Variable:", var, "\n")
+  print(results[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for group:", adjusted_p_values_group[var], "\n")
+  cat("FDR-corrected p-value for age:", adjusted_p_values_age[var], "\n")
+  cat("FDR-corrected p-value for sex:", adjusted_p_values_sex[var], "\n")
+  cat("FDR-corrected p-value for SES:", adjusted_p_values_SES[var], "\n")
+  cat("-------------------------------------------------\n")
+}
+
+
+############ Univenticular ###########
+# Ensure 'chd_type_ventricle' is a factor and set 'univentricle' as the reference level
+dat_CHD$chd_type_ventricle <- relevel(factor(dat_CHD$chd_type_ventricle), ref = "biventricle")
+
+results <- list()
+std_dfs <- list()
+p_values_group <- numeric(length(variables))
+p_values_age <- numeric(length(variables))
+p_values_sex <- numeric(length(variables))
+p_values_SES <- numeric(length(variables))
+
+for (var in variables) {
+  model_group <- lm(dat_CHD[[var]] ~ chd_type_ventricle + age + sex + SES,
+                     data = dat_CHD)
+  results[[var]] <- summary(model_group)
+  std_dfs[[var]] <- BetaDelta(model_group)
+  p_values_group[var] <- coef(summary(model_group))["chd_type_ventricleuniventricle", "Pr(>|t|)"]
+  p_values_age[var] <- coef(summary(model_group))["age", "Pr(>|t|)"]
+  p_values_sex[var] <- coef(summary(model_group))["sexgirl", "Pr(>|t|)"]
+  p_values_SES[var] <- coef(summary(model_group))["SES", "Pr(>|t|)"]
+}
+# FDR correction
+adjusted_p_values_group <- p.adjust(p_values_group, method = "fdr")
+adjusted_p_values_age <- p.adjust(p_values_age, method = "fdr")
+adjusted_p_values_sex <- p.adjust(p_values_sex, method = "fdr")
+adjusted_p_values_SES <- p.adjust(p_values_SES, method = "fdr")
+
+# Print the results
+for (var in variables) {
+  cat("Variable:", var, "\n")
+  print(results[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for group:", adjusted_p_values_group[var], "\n")
+  cat("FDR-corrected p-value for age:", adjusted_p_values_age[var], "\n")
+  cat("FDR-corrected p-value for sex:", adjusted_p_values_sex[var], "\n")
+  cat("FDR-corrected p-value for SES:", adjusted_p_values_SES[var], "\n")
+  cat("-------------------------------------------------\n")
+}
+
+############ warnes severity ###########
+
+results <- list()
+std_dfs <- list()
+p_values_group <- numeric(length(variables))
+
+for (var in variables) {
+  model_ancova <- lm(dat_CHD[[var]] ~ chd_complexity_warnes + age + sex + SES,
+                     data = dat_CHD)
+  anova_result <- anova(model_ancova)
+  results[[var]] <- anova_result
+  std_dfs[[var]] <- BetaDelta(model_ancova)
+  p_values_group[var] <- coef(summary(model_ancova))["chd_complexity_warnes", "Pr(>|t|)"]
+}
+# FDR correction
+adjusted_p_values_group <- p.adjust(p_values_group, method = "fdr")
+
+# Print the results
+for (var in variables) {
+  cat("Variable:", var, "\n")
+  print(results[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for group:", adjusted_p_values_group[var], "\n")
+  cat("-------------------------------------------------\n")
+}
+
+### post-hoc test
+
+results <- list()
+std_dfs <- list()
+p_values_group <- numeric(length(variables))
+posthoc_results <- list()  # For storing post-hoc test results
+
+for (var in variables) {
+  model_ancova <- lm(dat_CHD[[var]] ~ chd_complexity_warnes + age + sex + SES, 
+                     data = dat_CHD)
+  anova_result <- anova(model_ancova)
+  results[[var]] <- anova_result
+  std_dfs[[var]] <- BetaDelta(model_ancova)
+  p_values_group[var] <- coef(summary(model_ancova))["chd_complexity_warnes", "Pr(>|t|)"]
+  
+  # Perform pairwise t-tests for post-hoc comparisons (Bonferroni correction)
+  pairwise_result <- pairwise.t.test(dat_CHD[[var]], dat_CHD$chd_complexity_warnes, 
+                                     p.adjust.method = "holm")
+  posthoc_results[[var]] <- pairwise_result
+}
+
+# FDR correction for p-values
+adjusted_p_values_group <- p.adjust(p_values_group, method = "fdr")
+
+# Print the results
+for (var in variables) {
+  cat("Variable:", var, "\n")
+  print(results[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for group:", adjusted_p_values_group[var], "\n")
+  # Print the pairwise t-test post-hoc results
+  cat("Post-hoc pairwise t-test (Bonferroni) results:\n")
+  print(posthoc_results[[var]])
+  cat("-------------------------------------------------\n")
+}
+
+
+
+```
+
+## 4. Cognition ~ brain measurements
+### 4.1 IQ and brain measurements
+```{r brain measurements and IQ, warning=FALSE}
+
+variables <- c("CortexVol.cm3", "global_SA.cm2", "global_MeanThickness", 
+               "global_meanGI")
+results_dfs <- list()
+std_dfs <- list()
+p_values_cortex <- numeric(length(variables))
+p_values_age <- numeric(length(variables))
+p_values_sex <- numeric(length(variables))
+p_values_SES <- numeric(length(variables))
+
+for (var in variables) {
+  regression_model <- lm(total_iq ~ dat[[var]] + age + sex + SES,
+                         data = dat)
+  results_dfs[[var]] <- summary(regression_model)
+  std_dfs[[var]] <- BetaDelta(regression_model)
+  p_values_cortex[var] <- coef(summary(regression_model))["dat[[var]]", "Pr(>|t|)"]
+  p_values_age[var] <- coef(summary(regression_model))["age", "Pr(>|t|)"]
+  p_values_sex[var] <- coef(summary(regression_model))["sexgirl", "Pr(>|t|)"]
+  p_values_SES[var] <- coef(summary(regression_model))["SES", "Pr(>|t|)"]
+}
+
+# FDR correction
+adjusted_p_values_cortex <- p.adjust(p_values_cortex, method = "fdr")
+adjusted_p_values_age <- p.adjust(p_values_age, method = "fdr")
+adjusted_p_values_sex <- p.adjust(p_values_sex, method = "fdr")
+adjusted_p_values_SES <- p.adjust(p_values_SES, method = "fdr")
+
+# Print each of the separate tables
+for (var in variables) {
+  cat("Variable:", var, "on IQ\n")
+  print(results_dfs[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for crtx:", adjusted_p_values_cortex[var], "\n")
+  cat("FDR-corrected p-value for age:", adjusted_p_values_age[var], "\n")
+  cat("FDR-corrected p-value for sex:", adjusted_p_values_sex[var], "\n")
+  cat("FDR-corrected p-value for SES:", adjusted_p_values_SES[var], "\n")
+  cat("\n")
+}
+
+
+
+
+```
+
+mean thickness is NOT statistically correlated with IQ.  
+mean thickness is correlated with IQ, but much weaker than other brain measurements.
+
+### 4.2 visualisation
+```{r brain-IQ, warning=FALSE}
+
+# Cortex volume
+ggplot(dat, aes(x = total_iq, y = CortexVol.cm3, color = group)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  labs(title = "cortical grey volume and IQ",
+       x = "IQ",
+       y = "cortical grey matter volume") +
+  theme_minimal()
+
+# meanthickness  
+ggplot(dat, aes(x = total_iq, y = global_MeanThickness, color = group)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  labs(title = "mean thickness and total_iq",
+       x = "total_iq",
+       y = "mean thickness") +
+  theme_minimal()
+
+
+# PialSurfArea  
+ggplot(dat, aes(x = total_iq, y = global_SA.cm2, color = group)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  labs(title = "global_SA.cm2 and total_iq",
+       x = "total_iq",
+       y = "grey matter surface area") +
+  theme_minimal()
+
+# global_meanGI
+ggplot(dat, aes(x = total_iq, y = global_meanGI, color = group)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  labs(title = "global_meanGI and total_iq",
+       x = "total_iq",
+       y = "global_meanGI") +
+  theme_minimal()
+
+
+
+```
+
+### 4.3 IQ group interaction
+```{r warning=FALSE}
+## IQ
+variables <- c("CortexVol.cm3", "global_SA.cm2", "global_MeanThickness", 
+               "global_meanGI")
+results_dfs <- list()
+std_dfs <- list()
+
+for (var in variables) {
+  regression_model <- lm(total_iq ~ dat[[var]]*group + age + sex + SES,
+                         data = dat)
+  results_dfs[[var]] <- summary(regression_model)
+  std_dfs[[var]] <- BetaDelta(regression_model, alpha = c(0.05,0.1))
+}
+
+# Print each of the separate tables
+for (var in variables) {
+  cat("Variable:", var, "on IQ\n")
+  print(results_dfs[[var]])
+  print(std_dfs[[var]])
+  cat("\n")
+}
+```
+
+
+### 4.4 EF and brain measurements
+```{r brain measurements and EF, warning=FALSE}
+
+variables <- c("CortexVol.cm3", "global_SA.cm2", "global_MeanThickness", 
+               "global_meanGI")
+results_dfs <- list()
+std_dfs <- list()
+p_values_cortex <- numeric(length(variables))
+p_values_age <- numeric(length(variables))
+p_values_sex <- numeric(length(variables))
+p_values_SES <- numeric(length(variables))
+
+for (var in variables) {
+  regression_model <- lm(global_ef_z ~ dat[[var]] + age + sex + SES,
+                         data = dat)
+  results_dfs[[var]] <- summary(regression_model)
+  std_dfs[[var]] <- BetaDelta(regression_model)
+  p_values_cortex[var] <- coef(summary(regression_model))["dat[[var]]", "Pr(>|t|)"]
+  p_values_age[var] <- coef(summary(regression_model))["age", "Pr(>|t|)"]
+  p_values_sex[var] <- coef(summary(regression_model))["sexgirl", "Pr(>|t|)"]
+  p_values_SES[var] <- coef(summary(regression_model))["SES", "Pr(>|t|)"]
+}
+
+# FDR correction
+adjusted_p_values_cortex <- p.adjust(p_values_cortex, method = "fdr")
+adjusted_p_values_age <- p.adjust(p_values_age, method = "fdr")
+adjusted_p_values_sex <- p.adjust(p_values_sex, method = "fdr")
+adjusted_p_values_SES <- p.adjust(p_values_SES, method = "fdr")
+
+# Print each of the separate tables
+for (var in variables) {
+  cat("Variable:", var, "on EF\n")
+  print(results_dfs[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for crtx:", adjusted_p_values_cortex[var], "\n")
+  cat("FDR-corrected p-value for age:", adjusted_p_values_age[var], "\n")
+  cat("FDR-corrected p-value for sex:", adjusted_p_values_sex[var], "\n")
+  cat("FDR-corrected p-value for SES:", adjusted_p_values_SES[var], "\n")
+  cat("\n")
+}
+
+
+
+```
+
+### 4.4 visualisaton
+```{r ef_brain, warning=FALSE}
+# global_ef_z
+# Cortex volume
+ggplot(dat, aes(x = global_ef_z, y = CortexVol.cm3, color = group)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  labs(title = "cortical grey volume and EF",
+       x = "IQ",
+       y = "cortical grey matter volume") +
+  theme_minimal()
+
+# meanthickness  
+ggplot(dat, aes(x = global_ef_z, y = global_MeanThickness, color = group)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  labs(title = "mean thickness and EF",
+       x = "EF",
+       y = "mean thickness") +
+  theme_minimal()
+
+
+# PialSurfArea  
+ggplot(dat, aes(x = global_ef_z, y = global_SA.cm2, color = group)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  labs(title = "global_SA.cm2 and EF",
+       x = "EF",
+       y = "grey matter surface area") +
+  theme_minimal()
+
+# global_meanGI
+ggplot(dat, aes(x = global_ef_z, y = global_meanGI, color = group)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  labs(title = "global_meanGI and EF",
+       x = "EF",
+       y = "global_meanGI") +
+  theme_minimal()
+
+
+```
+
+## 5. SES ~ brain measurements 
+```{r SES, warning=FALSE}
+
+results_dfs <- list()
+std_dfs <- list()
+
+for (var in variables) {
+  regression_model <- lm(dat[[var]] ~ SES + age + sex,
+                         data = dat)
+  results_dfs[[var]] <- summary(regression_model)
+  std_dfs[[var]] <- BetaDelta(regression_model)
+}
+
+# Print each of the separate tables
+for (var in variables) {
+  cat("Variable:", var, "on SES\n")
+  print(results_dfs[[var]])
+  print(std_dfs[[var]])
+  cat("\n")
+}
+
+
+```
+
+## 6. ICU stay ~ brain measurements
+ICU stay as a clinical risk marker, not only as an early life stress marker.
+```{r warning=FALSE}
+
+results_dfs <- list()
+std_dfs <- list()
+
+for (var in variables) {
+  regression_model <- lm(dat_CHD[[var]] ~ chd_time_icu + age + sex + SES,
+                         data = dat_CHD)
+  results_dfs[[var]] <- summary(regression_model)
+  std_dfs[[var]] <- BetaDelta(regression_model)
+}
+
+# Print each of the separate tables
+for (var in variables) {
+  cat("Variable:", var, "on ICU time\n")
+  print(results_dfs[[var]])
+  print(std_dfs[[var]])
+  cat("\n")
+}
+
+
+```
+
+
+## 7. Inter-cortical measures
+### 7.1 Multiple regression
+```{r warning=FALSE}
+
+variables <- c("global_SA.cm2", "global_MeanThickness", 
+               "global_meanGI")
+results_dfs <- list()
+std_dfs <- list()
+p_values_cortex <- numeric(length(variables))
+p_values_age <- numeric(length(variables))
+p_values_group <- numeric(length(variables))
+p_values_sex <- numeric(length(variables))
+p_values_SES <- numeric(length(variables))
+
+for (var in variables) {
+  regression_model <- lm(CortexVol.cm3 ~ dat[[var]] + age + group + sex + SES,
+                         data = dat)
+  results_dfs[[var]] <- summary(regression_model)
+  std_dfs[[var]] <- BetaDelta(regression_model)
+  p_values_cortex[var] <- coef(summary(regression_model))["dat[[var]]", "Pr(>|t|)"]
+  p_values_age[var] <- coef(summary(regression_model))["age", "Pr(>|t|)"]
+  p_values_group[var] <- coef(summary(regression_model))["groupcontrol", "Pr(>|t|)"]
+  p_values_sex[var] <- coef(summary(regression_model))["sexgirl", "Pr(>|t|)"]
+  p_values_SES[var] <- coef(summary(regression_model))["SES", "Pr(>|t|)"]
+}
+
+# FDR correction
+adjusted_p_values_cortex <- p.adjust(p_values_cortex, method = "fdr")
+adjusted_p_values_age <- p.adjust(p_values_age, method = "fdr")
+adjusted_p_values_group <- p.adjust(p_values_group, method = "fdr")
+adjusted_p_values_sex <- p.adjust(p_values_sex, method = "fdr")
+adjusted_p_values_SES <- p.adjust(p_values_SES, method = "fdr")
+
+# Print each of the separate tables
+for (var in variables) {
+  cat("Variable:", var, "on cortex volume\n")
+  print(results_dfs[[var]])
+  print(std_dfs[[var]])
+  cat("FDR-corrected p-value for crtx:", adjusted_p_values_cortex[var], "\n")
+  cat("FDR-corrected p-value for age:", adjusted_p_values_age[var], "\n")
+  cat("FDR-corrected p-value for group:", adjusted_p_values_group[var], "\n")
+  cat("FDR-corrected p-value for sex:", adjusted_p_values_sex[var], "\n")
+  cat("FDR-corrected p-value for SES:", adjusted_p_values_SES[var], "\n")
+  cat("\n")
+}
+
+## if Vol ~ SA, CT or GI
+# multivariate <- lm(CortexVol.cm3 ~ global_SA.cm2 + global_MeanThickness + global_meanGI + age + sex + group + SES, data = dat)
+# 
+# summary(multivariate)
+# BetaDelta(multivariate,alpha = c(0.05,0.1))
+# vif(multivariate)
+
+```
+
+### 7.2 Vol-CT,SA,GI plots
+```{r fig.height=5, fig.width=9.5, warning=FALSE}
+
+# Calculate linear models for R² and p-value
+global_surface_area <- lm(global_SA.cm2 ~ CortexVol.cm3, data = dat)
+global_thickness <- lm(global_MeanThickness ~ CortexVol.cm3, data = dat)
+global_GI <- lm(global_meanGI ~ CortexVol.cm3, data = dat)
+
+# Extract R² and p-values
+r2_surface_area <- summary(global_surface_area)$r.squared
+r2_thickness <- summary(global_thickness)$r.squared
+r2_GI <- summary(global_GI)$r.squared
+
+#-----------------------------------------------------------------------------------
+
+# SA ~ VOL
+pl_SA <-ggplot(dat, aes(x = global_SA.cm2, y = CortexVol.cm3)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x, fullrange=TRUE, color = "black") +
+  labs(title = "A. Total SA and cortical volume",
+       x = "Total Surface Area (cm²)",
+       y = "Cortex Volume (cm³)") +
+  annotate("text", x = Inf, y = -Inf, 
+           label = paste0("SA: R² = ", round(r2_surface_area, 2), ", p < .0001"),
+           hjust = 1.1, vjust = -2.5, size = 3.8, color = "black") +
+  theme_minimal()
+
+pl_CT <-ggplot(dat, aes(x = global_MeanThickness, y = CortexVol.cm3)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x, fullrange=TRUE, color = "black") +
+  labs(title = "B. Mean CT and cortical volume",
+       x = "Mean Cortical Thickness (mm)",
+       y = "Cortex Volume (cm³)") +
+  annotate("text", x = Inf, y = -Inf, 
+           label = paste0("CT: R² = ", round(r2_thickness, 2), ", p < .0001"),
+           hjust = 1.1, vjust = -2.5, size = 3.8, color = "black") +
+  theme_minimal()
+
+pl_GI <-ggplot(dat, aes(x = global_meanGI, y = CortexVol.cm3)) +
+  geom_point() +
+  geom_smooth(method = "lm", formula = y ~ x, fullrange=TRUE, color = "black") +
+  labs(title = "C. Mean GI and cortical volume",
+       x = "Mean Gyrification Index",
+       y = "Cortex Volume (cm³)") +
+  annotate("text", x = Inf, y = -Inf, 
+           label = paste0("GI: R² = ", round(r2_GI, 2), ", p < .0001"),
+           hjust = 1.1, vjust = -2.5, size = 3.8, color = "black") +
+  theme_minimal()
+
+
+ggarrange(pl_SA, pl_CT, pl_GI, nrow = 1, ncol = 3, common.legend = FALSE)
+
+
+
+
+```
+
+### 7.3 dual y axsis: Vol-CT-SA
+```{r fig.height=5, fig.width=5}
+
+# Dual y-axis plot with legend and additional details
+ggplot(dat, aes(x = CortexVol.cm3)) +
+  # Plot and regress lh_PialSurfArea on the primary y-axis
+  geom_point(aes(y = global_SA.cm2, color = "Total Surface Area (cm²)"), size = 2) +
+  geom_smooth(aes(y = global_SA.cm2, color = "Total Surface Area (cm²)"), method = "lm", se = FALSE) +
+  
+  # Plot and regress global_MeanThickness on the secondary y-axis with dashed line
+  geom_point(aes(y = (global_MeanThickness - mean(global_MeanThickness)) / sd(global_MeanThickness) * sd(global_SA.cm2) + mean(global_SA.cm2), color = "Mean Cortical Thickness (mm)"), size = 2) +
+  geom_smooth(aes(y = (global_MeanThickness - mean(global_MeanThickness)) / sd(global_MeanThickness) * sd(global_SA.cm2) + mean(global_SA.cm2), color = "Mean Cortical Thickness (mm)"), method = "lm", se = FALSE, linetype = "dashed") +
+  
+  # Primary y-axis for Surface Area
+  scale_y_continuous(
+    name = "Total Surface Area (cm²)",
+    sec.axis = sec_axis(~ (. - mean(dat$global_SA.cm2)) / sd(dat$global_SA.cm2) * sd(dat$global_MeanThickness) + mean(dat$global_MeanThickness), name = "Mean Cortical Thickness (mm)")
+  ) +
+  labs(x = "Cortex Volume (cm³)") +
+  annotate("text", x = Inf, y = -Inf, 
+           label = paste0("SA: R² = ", round(r2_surface_area, 2), ", p = .000"),
+           hjust = 1.1, vjust = -2.5, size = 3.8, color = "cornflowerblue") +
+  annotate("text", x = Inf, y = -Inf, 
+           label = paste0("CT: R² = ", round(r2_thickness, 2), ", p <.0001 "),
+           hjust = 1.05, vjust = -4, size = 3.8, color = "darkorange") +
+  
+  scale_color_manual(
+    name = NULL,
+    values = c("Total Surface Area (cm²)" = "cornflowerblue", "Mean Cortical Thickness (mm)" = "darkorange")
+  ) +
+  theme_minimal() +
+  theme(axis.text.x=element_text(size=11),
+        axis.text.y=element_text(size=11),
+        legend.position = "bottom"
+      )
+ 
+
+
+
+
+```
+
+
+### 7.4 bootstrapping_all: slope difference SA, CT, GI
+```{r warning=FALSE}
+
+# Function to compute standardized slopes
+slope_bootstrap_std <- function(data, indices) {
+  sample_data <- data[indices, ]
+  # Standardize variables within bootstrap sample
+  sample_data$SA_std <- scale(sample_data$global_SA.cm2)
+  sample_data$CT_std <- scale(sample_data$global_MeanThickness)
+  sample_data$GI_std <- scale(sample_data$global_meanGI)
+  sample_data$Volume_std <- scale(sample_data$CortexVol)
+  
+  # Fit models and extract slopes
+  model_sa <- lm(Volume_std ~ SA_std, data = sample_data)
+  model_ct <- lm(Volume_std ~ CT_std, data = sample_data)
+  model_gi <- lm(Volume_std ~ GI_std, data = sample_data)
+  
+  # Return standardized slopes
+  c(coef(model_sa)[2], coef(model_ct)[2], coef(model_gi)[2])
+}
+
+set.seed(42)
+bootstrap_results_std <- boot(data = dat, statistic = slope_bootstrap_std, R = 1000)
+
+# Confidence intervals for SA ~ Volume standardized slope
+boot.ci(bootstrap_results_std, type = c("norm", "perc", "bca"), index = 1)
+
+# Confidence intervals for CT ~ Volume standardized slope
+boot.ci(bootstrap_results_std, type = c("norm", "perc", "bca"), index = 2)
+
+# Confidence intervals for GI ~ Volume standardized slope
+boot.ci(bootstrap_results_std, type = c("norm", "perc", "bca"), index = 3)
+
+
+```
+
+
+### 7.5 Cor matrix
+```{r warning=FALSE}
+
+CortexVol <- dat$CortexVol.cm3
+mean_CT <- dat$global_MeanThickness
+total_SA <-dat$global_SA.cm2
+meanGI <-dat$global_meanGI
+
+
+
+cor_matrix <- cor(cbind(CortexVol,mean_CT,total_SA,meanGI), 
+                  use = "pairwise.complete.obs")
+
+corrplot.mixed(cor_matrix,
+               lower = "number",
+               tl.pos = "lt",
+               tl.col = "black",
+               tl.cex = 0.8,
+               addCoefasPercent = FALSE,
+               number.cex = 0.8,
+               col.lim = c(0.0, 1.0)
+               )
+
+```
+
+### 7.6 aparc vs aseg
+```{r warning=FALSE}
+# impoart aparc volume 
+aparc <- read_excel("Teenheart_aparc_volumes_FINAL.xlsx")
+
+# remove participants with bad image quality (severe artifacts exist = 1)
+aparc <- aparc[aparc$mri_artefacts_mild_included == 0, ]
+
+# sum all the cortex volumes
+cortex_cols <- grep("*_volume$", names(aparc), value = TRUE)
+aparc$aparc_vol <- rowSums(aparc[, cortex_cols], na.rm = TRUE)
+aparc$aparc_vol.cm3 <- aparc$aparc_vol/1000
+
+# Merge aparc volumes into main dataset by ID
+dat <- merge(dat, 
+             aparc[, c("ID", "aparc_vol.cm3")], 
+             by = "ID", 
+             all.x = TRUE)
+
+# aprac vs aseg vol
+summary(dat[, c("CortexVol.cm3", "aparc_vol.cm3")])
+sd(dat$CortexVol.cm3, na.rm = TRUE)
+sd(dat$aparc_vol.cm3, na.rm = TRUE)
+
+# correlation
+cor.test(dat$CortexVol.cm3, dat$aparc_vol.cm3, use = "complete.obs")
+
+t.test(dat$CortexVol.cm3, dat$aparc_vol.cm3)
+
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
